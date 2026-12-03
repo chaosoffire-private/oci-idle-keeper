@@ -1,0 +1,15 @@
+[Unit]
+Description=CPU keepalive burst (avoid OCI Always Free idle reclaim)
+Documentation=https://github.com/chaosoffire-private/oci-idle-keeper
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/oci-idle-keeper -target 40 -interval 5s
+RuntimeMaxSec=12min
+Restart=no
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
