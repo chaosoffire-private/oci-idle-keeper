@@ -54,8 +54,8 @@ impl Config {
             match args[i].as_str() {
                 "-target-boinc" => cfg.target_boinc = number(value!())?,
                 "-target-burn" => cfg.target_burn = number(value!())?,
-                "-interval" => cfg.interval = Duration::from_secs(integer(value!())?),
-                "-probe-interval" => cfg.probe = Duration::from_secs(integer(value!())?),
+                "-interval" => cfg.interval = duration(value!())?,
+                "-probe-interval" => cfg.probe = duration(value!())?,
                 "-gain" => cfg.gain = number(value!())?,
                 "-deadband" => cfg.deadband = number(value!())?,
                 "-switch-after" => cfg.switch_after = integer(value!())? as u32,
@@ -107,6 +107,27 @@ fn integer(raw: &str) -> Result<u64, String> {
     raw.parse().map_err(|_| format!("not an integer: {raw}"))
 }
 
+/// Accepts "15", "15s", "500ms" or "2m".
+fn duration(raw: &str) -> Result<Duration, String> {
+    let (number, millis_per_unit) = if let Some(v) = raw.strip_suffix("ms") {
+        (v, 1.0_f64)
+    } else if let Some(v) = raw.strip_suffix('s') {
+        (v, 1_000.0)
+    } else if let Some(v) = raw.strip_suffix('m') {
+        (v, 60_000.0)
+    } else {
+        (raw, 1_000.0)
+    };
+
+    let value: f64 = number
+        .parse()
+        .map_err(|_| format!("not a duration: {raw}"))?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("invalid duration: {raw}"));
+    }
+    Ok(Duration::from_micros((value * millis_per_unit * 1_000.0) as u64))
+}
+
 fn print_help() {
     println!(
         "oci-idle-keeper {version}
@@ -153,6 +174,15 @@ mod tests {
         let mut c = Config::default();
         c.interval = Duration::from_millis(500);
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn parses_durations() {
+        assert_eq!(duration("15").unwrap(), Duration::from_secs(15));
+        assert_eq!(duration("5s").unwrap(), Duration::from_secs(5));
+        assert_eq!(duration("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(duration("2m").unwrap(), Duration::from_secs(120));
+        assert!(duration("abc").is_err());
     }
 
     #[test]
