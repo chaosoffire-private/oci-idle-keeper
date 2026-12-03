@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"log"
 	"os/signal"
 	"syscall"
@@ -10,53 +9,75 @@ import (
 )
 
 func main() {
-	target := flag.Float64("target", 25, "target CPU utilisation in percent of the whole machine")
-	interval := flag.Duration("interval", 5*time.Second, "control loop interval")
-	gain := flag.Float64("gain", 0.8, "controller gain (duty change per percent of error)")
-	deadband := flag.Float64("deadband", 3, "ignore utilisation errors below this many percent")
-	flag.Parse()
-
-	if *target < 1 || *target > 100 {
-		log.Fatal("target must be between 1 and 100")
-	}
-	if *interval < time.Second {
-		log.Fatal("interval must be at least 1s")
+	cfg := parseFlags()
+	if err := cfg.validate(); err != nil {
+		log.Fatalf("config: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	b := newBurner()
-	go b.run(ctx)
-
-	prev, err := readCPU()
-	if err != nil {
-		log.Fatalf("read /proc/stat: %v", err)
+	if !cfg.dryRun {
+		go b.run(ctx)
 	}
 
-	ctrl := newController(*gain, *deadband)
-	log.Printf("oci-idle-keeper: target=%.0f%% interval=%s", *target, *interval)
+	prev, err := readCPU(cfg.procStat)
+	if err != nil {
+		log.Fatalf("read %s: %v", cfg.procStat, err)
+	}
 
-	tick := time.NewTicker(*interval)
-	defer tick.Stop()
+	ctl := newController(cfg.gain, cfg.deadband)
+	sup := newSupervisor(cfg.threshold)
+	boinc := newBOINCProbe(cfg.boincUnit, cfg.boincMinCPU)
 
+	log.Printf("oci-idle-keeper: boinc-target=%.0f%% burn-target=%.0f%% interval=%s probe=%s unit=%s",
+		cfg.targetBOINC, cfg.targetBurn, cfg.interval, cfg.probe, cfg.boincUnit)
+
+	control := time.NewTicker(cfg.interval)
+	defer control.Stop()
+	probe := time.NewTicker(cfg.probe)
+	defer probe.Stop()
+
+	lastProbe := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			log.Printf("stopping")
 			return
-		case <-tick.C:
-			cur, err := readCPU()
+
+		case <-probe.C:
+			elapsed := time.Since(lastProbe)
+			lastProbe = time.Now()
+
+			healthy, err := boinc.healthy(elapsed)
 			if err != nil {
-				log.Printf("read /proc/stat: %v", err)
+				log.Printf("probe %s: %v", cfg.boincUnit, err)
+			}
+			before := sup.current
+			if now := sup.observe(healthy); now != before {
+				log.Printf("mode switch: %s -> %s (boinc healthy=%v)", before, now, healthy)
+			}
+
+		case <-control.C:
+			cur, err := readCPU(cfg.procStat)
+			if err != nil {
+				log.Printf("read %s: %v", cfg.procStat, err)
 				continue
 			}
 			used := cur.usedPercent(prev)
 			prev = cur
 
-			duty := ctrl.update(*target, used)
-			b.setDuty(duty)
-			log.Printf("cpu=%.1f%% target=%.0f%% duty=%.1f%%", used, *target, duty)
+			target := cfg.targetBurn
+			if sup.current == modeBOINC {
+				target = cfg.targetBOINC
+			}
+
+			duty := ctl.update(target, used)
+			if !cfg.dryRun {
+				b.setDuty(duty)
+			}
+			log.Printf("mode=%s cpu=%.1f%% target=%.0f%% duty=%.1f%%", sup.current, used, target, duty)
 		}
 	}
 }

@@ -15,8 +15,8 @@ type cpuSample struct {
 }
 
 // readCPU reads the aggregate "cpu" line from /proc/stat.
-func readCPU() (cpuSample, error) {
-	f, err := os.Open("/proc/stat")
+func readCPU(path string) (cpuSample, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return cpuSample{}, err
 	}
@@ -24,12 +24,12 @@ func readCPU() (cpuSample, error) {
 
 	sc := bufio.NewScanner(f)
 	if !sc.Scan() {
-		return cpuSample{}, fmt.Errorf("/proc/stat: empty")
+		return cpuSample{}, fmt.Errorf("%s: empty", path)
 	}
 
 	fields := strings.Fields(sc.Text())
 	if len(fields) < 5 || fields[0] != "cpu" {
-		return cpuSample{}, fmt.Errorf("/proc/stat: unexpected format")
+		return cpuSample{}, fmt.Errorf("%s: unexpected format", path)
 	}
 
 	vals := make([]uint64, 0, len(fields)-1)
@@ -37,7 +37,7 @@ func readCPU() (cpuSample, error) {
 	for _, raw := range fields[1:] {
 		v, err := strconv.ParseUint(raw, 10, 64)
 		if err != nil {
-			return cpuSample{}, fmt.Errorf("/proc/stat: %w", err)
+			return cpuSample{}, fmt.Errorf("%s: %w", path, err)
 		}
 		vals = append(vals, v)
 		s.total += v

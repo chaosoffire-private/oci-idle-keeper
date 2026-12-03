@@ -6,9 +6,8 @@ import (
 	"time"
 )
 
-// burner runs a duty cycle on one CPU core: it spins for a fraction of every
-// tick and sleeps for the rest. duty is stored in hundredths of a percent so
-// the control loop can adjust it without a mutex.
+// burner runs a duty cycle on one CPU core. duty is stored in hundredths of a
+// percent so the control loop can adjust it without a mutex.
 type burner struct {
 	duty atomic.Uint64
 	sink uint64
@@ -38,7 +37,7 @@ func (b *burner) run(ctx context.Context) {
 		busy := time.Duration(b.duty.Load()) * tick / 10000
 		deadline := time.Now().Add(busy)
 		for time.Now().Before(deadline) {
-			// xorshift-ish LCG: cheap, never optimised away, no allocations.
+			// LCG: cheap, allocation-free, and never optimised away.
 			x = x*6364136223846793005 + 1442695040888963407
 		}
 		if busy < tick {

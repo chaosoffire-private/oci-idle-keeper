@@ -5,7 +5,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/oci-idle-keeper -target 40 -interval 5s
+ExecStart=/usr/local/bin/oci-idle-keeper -target-boinc 25 -target-burn 40 -interval 5s -probe-interval 15s
 RuntimeMaxSec=12min
 Restart=no
 Nice=19
