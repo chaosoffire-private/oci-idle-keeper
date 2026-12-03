@@ -1,11 +1,16 @@
 [Unit]
-Description=CPU keepalive burst (avoid OCI Always Free idle reclaim)
+Description=OCI idle keeper burst (Podman)
 Documentation=https://github.com/chaosoffire-private/oci-idle-keeper
-After=network.target
+After=network-online.target podman.socket
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/oci-idle-keeper -target-boinc 25 -target-burn 40 -interval 5s -probe-interval 15s
+ExecStartPre=-/usr/bin/podman pull ghcr.io/chaosoffire-private/oci-idle-keeper:latest
+ExecStart=/usr/bin/podman run --rm --name oci-idle-keeper --network=host \
+  ghcr.io/chaosoffire-private/oci-idle-keeper:latest \
+  -target-boinc 25 -target-burn 40 -interval 5s -probe-interval 15s
+ExecStop=/usr/bin/podman stop oci-idle-keeper
 RuntimeMaxSec=12min
 Restart=no
 Nice=19

@@ -1,0 +1,16 @@
+[package]
+name = "oci-idle-keeper"
+version = "0.3.0"
+edition = "2021"
+description = "Closed-loop CPU idle keeper for Oracle Cloud Always Free (BOINC-aware)"
+license = "MIT"
+repository = "https://github.com/chaosoffire-private/oci-idle-keeper"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

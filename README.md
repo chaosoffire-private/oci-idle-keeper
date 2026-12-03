@@ -1,8 +1,11 @@
 # oci-idle-keeper
 
-Keeps an Oracle Cloud Always Free compute instance above the **idle reclamation
-threshold** — with a closed control loop, and with a preference for _useful_
-work over burning cycles.
+Keeps an Oracle Cloud Always Free instance above the **idle reclamation
+threshold** — with a closed control loop, and preferring _useful_ work over
+burning cycles.
+
+Written in Rust with **zero dependencies**, built as a static musl binary and
+shipped as a `FROM scratch` container image (~460 KB).
 
 Oracle reclaims Always Free instances that are idle for 7 days:
 
@@ -16,20 +19,20 @@ enough**. This tool targets CPU.
 ## Two modes, one process
 
 ```
-        ┌──────────────┐   probe every 15s
-        │ BOINC client │──────────────┐
-        └──────────────┘              │  cgroup CPU > 2%
-                                      ▼
-                            ┌───────────────────┐
-      /proc/stat ──────────▶│   supervisor      │
-      (whole machine)       │ burn ⇄ boinc      │
-                            └─────────┬─────────┘
-                                      │ target = 40% (burn)
-                                      │          25% (boinc)
-                                      ▼
-                            ┌───────────────────┐
-                            │ integral controller│──▶ duty cycle
-                            └───────────────────┘
+        probe every 15s
+BOINC cgroup ──────────────┐
+  (host or container)      │  cpu.stat usage delta
+                           ▼
+                   ┌───────────────┐
+   /proc/stat ────▶│  supervisor   │  burn ⇄ boinc
+   (whole machine) │  (debounced)  │
+                   └───────┬───────┘
+                           │ target = 40% (burn)
+                           │          25% (boinc)
+                           ▼
+                   ┌───────────────┐
+                   │  controller   │──▶ duty cycle
+                   └───────────────┘
 ```
 
 - **`mode=boinc`** — BOINC is doing real work. Target is only 25%, so the
@@ -42,15 +45,21 @@ a project hiccup does not cause flapping.
 
 ### Why not "two services"?
 
-Because two systemd units would fight over the same CPU and you would have to
-write the arbitration logic anyway — just in shell. One process with a health
-signal is smaller and testable.
+Two systemd units would fight over the same CPU and you would have to write the
+arbitration anyway — just in shell. One process with a health signal is smaller
+and testable.
 
-### Why not start/stop BOINC for me?
+### Why watch a cgroup instead of parsing `boinccmd`?
 
-The keeper only _observes_ BOINC's cgroup. It never manages the daemon, so
-`systemctl stop boinc-client` stays a valid, safe operation. If BOINC dies, the
-keeper notices within a few probes and falls back to burning.
+```
+/sys/fs/cgroup/.../cpu.stat
+usage_usec 123456
+```
+
+Two samples and a delta give you exactly how much CPU BOINC used. No output
+format to break, no project-specific task names, and it works whether BOINC runs
+on the host or inside a Podman container — just point `-boinc-cgroup` at the
+container's `cpu.stat`.
 
 ## Why a closed loop
 
@@ -71,77 +80,60 @@ cpu = 30%  → duty drops  → burns nothing
 do **not** need sustained load — you need **more than 5% of samples above 20%**
 (a bit over 8 hours per week).
 
-The shipped units therefore run a **12-minute burst every 2 hours** (10% of the
+The shipped unit therefore runs a **12-minute burst every 2 hours** (10% of the
 time), which stays inside the burst-credit budget of a 1/8 OCPU instance.
 
 ## Usage
 
 ```
-oci-idle-keeper [-flags]
+oci-idle-keeper [OPTIONS]
 ```
 
-| Flag              | Default                | Description                               |
-| ----------------- | ---------------------- | ----------------------------------------- |
-| `-target-boinc`   | `25`                   | Target CPU % while BOINC is healthy       |
-| `-target-burn`    | `40`                   | Target CPU % when falling back to burning |
-| `-interval`       | `5s`                   | Control loop interval                     |
-| `-probe-interval` | `15s`                  | BOINC health probe interval               |
-| `-switch-after`   | `3`                    | Consecutive probes before switching mode  |
-| `-boinc-unit`     | `boinc-client.service` | systemd unit to watch                     |
-| `-boinc-min-cpu`  | `2`                    | cgroup CPU % that counts as healthy       |
-| `-gain`           | `0.8`                  | Controller gain                           |
-| `-deadband`       | `3`                    | Ignore errors below this many percent     |
-| `-dry-run`        | `false`                | Log decisions without burning             |
+| Flag              | Default                                              | Description                               |
+| ----------------- | ---------------------------------------------------- | ----------------------------------------- |
+| `-target-boinc`   | `25`                                                 | Target CPU % while BOINC is healthy       |
+| `-target-burn`    | `40`                                                 | Target CPU % when falling back to burning |
+| `-interval`       | `5`                                                  | Control loop interval (seconds)           |
+| `-probe-interval` | `15`                                                 | BOINC health probe interval (seconds)     |
+| `-switch-after`   | `3`                                                  | Consecutive probes before switching mode  |
+| `-boinc-cgroup`   | `/sys/fs/cgroup/system.slice/boinc.service/cpu.stat` | BOINC cgroup `cpu.stat`                   |
+| `-boinc-min-cpu`  | `2`                                                  | cgroup CPU % that counts as healthy       |
+| `-proc-stat`      | `/proc/stat`                                         | Path to `/proc/stat`                      |
+| `-dry-run`        | `false`                                              | Log decisions without burning             |
 
-Example log:
-
-```
-mode=boinc cpu=24.1% target=25% duty=0.0%
-mode=burn  cpu=6.2%  target=40% duty=67.5%
-mode switch: burn -> boinc (boinc healthy=true)
+```console
+$ oci-idle-keeper -dry-run -interval 1 -probe-interval 1
+oci-idle-keeper 0.3.0: target-boinc=25% target-burn=40% interval=1s probe=1s ...
+mode=burn cpu=0.0% target=40% duty=32.0%
+mode=burn cpu=3.7% target=40% duty=61.0%
 ```
 
-## Install
+## Build
 
 ```bash
-make build
-sudo install -m 755 oci-idle-keeper /usr/local/bin/
+cargo test --locked
+cargo build --release --target x86_64-unknown-linux-musl   # 461 KB static
+```
 
+Container image (multi-arch, `FROM scratch`):
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/chaosoffire-private/oci-idle-keeper:latest .
+```
+
+CI builds and pushes `ghcr.io/chaosoffire-private/oci-idle-keeper:latest` on
+every push to `main`, for both `linux/amd64` and `linux/arm64`.
+
+## Deploy
+
+```bash
 sudo install -m 644 deploy/oci-idle-keeper.service /etc/systemd/system/
-sudo install -m 644 deploy/oci-idle-keeper.timer   /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now oci-idle-keeper.timer
+sudo systemctl enable --now oci-idle-keeper.service
 ```
 
-Check it:
-
-```bash
-systemctl status oci-idle-keeper.timer
-journalctl -u oci-idle-keeper -n 20
-```
-
-## Adding BOINC (optional)
-
-```bash
-sudo apt install boinc-client
-sudo systemctl enable --now boinc-client
-
-# join a project (example: PrimeGrid)
-boinccmd --project_attach https://www.primegrid.com/ <account-key>
-```
-
-Cap BOINC at 25% so it never starves the box:
-
-```xml
-<!-- /etc/boinc-client/global_prefs_override.xml -->
-<global_prefs>
-  <cpu_usage_limit>0.25</cpu_usage_limit>
-  <vm_max_used_frac>0.5</vm_max_used_frac>
-</global_prefs>
-```
-
-On a 1 GB instance prefer light projects (PrimeGrid, Milkyway@home). Rosetta and
-Einstein can exceed 600 MB per task; add swap first.
+The unit pulls the image and runs it with `--network=host`, so the container
+sees the host's `/proc/stat` and the closed loop measures the whole machine.
 
 ## "Can I do something useful instead of burning cycles?"
 
@@ -164,16 +156,6 @@ with no appeal path.
 | **Self-hosted services** (proxy, CI runner, monitoring, game server) | Real usage, no extra tooling                                                      |
 | **Computing π digits / SHA-256 chains**                              | Allowed, but identical to burning — same electricity, no output anyone uses       |
 | **Crypto mining**                                                    | Prohibited, account termination                                                   |
-
-## Build
-
-```bash
-make test          # unit tests
-make build         # current arch
-make cross         # linux/amd64 + linux/arm64
-```
-
-No dependencies outside the Go standard library.
 
 ## License
 
